@@ -100,4 +100,4 @@ No real customer integrations should run through this scaffold yet. Production a
 
 ## License
 
-MIT (starter default). Decide whether to retain this before making the repository public.
+MIT
