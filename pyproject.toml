@@ -7,7 +7,7 @@ name = "fieldos"
 version = "0.0.1"
 description = "fieldOS: a workbench for engineers figuring out customer systems"
 requires-python = ">=3.11"
-dependencies = ["typer>=0.12,<1"]
+dependencies = ["typer>=0.12,<1", "duckdb>=1.1,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.8,<1"]
