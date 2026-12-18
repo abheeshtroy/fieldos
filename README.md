@@ -4,7 +4,7 @@
 
 An early-stage project to make forward-deployed engineering work faster, from understanding unfamiliar customer environments to building and supporting integrations.
 
-> **Status: M1, phase 0.** The project record and append-only decision log exist. No source adapters, AI workflows, customer deployments, or production-grade security controls have been built yet.
+> **Status: M1, phase 0.** The project record, the append-only decision log, and CSV/TSV/JSON/JSONL source readers exist. No profiling, AI workflows, customer deployments, or production-grade security controls have been built yet.
 
 ## What are we building?
 
@@ -20,7 +20,7 @@ fieldOS runs inside the customer's environment: their data never leaves it.
 
 - **Engine:** Python package (`engine/fieldos_engine`)
 - **Decision record:** SQLite, one file per project
-- **Reading and profiling source files:** DuckDB (added with the source adapters)
+- **Reading and profiling source files:** DuckDB
 - **CLI:** Typer
 - **No web layer or server yet.** It comes with the decision queue screen.
 - **Testing:** pytest, ruff
@@ -42,6 +42,8 @@ Try the decision log:
 
 ```bash
 fieldos init acme-billing --goal "One row per facility"
+fieldos add-source tests/fixtures/run1/file1_cms_richmond_area.csv --name cms
+fieldos sources
 fieldos log hypothesis grain "Source B rows are buildings, not billing entities" -e "addresses repeat"
 fieldos log question source-a "Does status X mean closed?"
 fieldos confirm 1 "Checked five campus cases"
@@ -49,6 +51,8 @@ fieldos status
 ```
 
 Each project is one file, `fieldos.db` in the current folder (change it with `--record` or `FIELDOS_RECORD`). Entries are append-only: to change your mind, add a new entry that refers to the old one.
+
+Adding a source records every one of its records by row number and a hash of its values. The values themselves stay in the customer's file, so the project file can be shared without them. Values are read exactly as published: `007` stays text, empty cells stay empty.
 
 ## Repo layout
 

@@ -14,6 +14,7 @@ from typing import Annotated
 
 import typer
 from fieldos_engine.record import KINDS, Entry, Record, RecordError
+from fieldos_engine.sources import FORMATS, open_source
 
 app = typer.Typer(help="fieldOS: figure out a customer system and keep a record of why.")
 
@@ -157,6 +158,46 @@ def show(
             typer.echo(f"    evidence: {item}")
         for r in rec.responses(e.id):
             typer.echo("    " + _line(rec, r))
+
+
+@app.command("add-source")
+def add_source(
+    path: Annotated[Path, typer.Argument(help="The file to read.")],
+    name: Annotated[
+        str | None, typer.Option("--name", help="What to call it. Defaults to the file name.")
+    ] = None,
+    fmt: Annotated[
+        str | None,
+        typer.Option("--format", help=f"One of {', '.join(FORMATS)}. Defaults to the extension."),
+    ] = None,
+    record: RecordOpt = DEFAULT_RECORD,
+    by: ByOpt = None,
+) -> None:
+    """Read a source file into the project and record every one of its records."""
+    with _open(record) as rec:
+        try:
+            src = rec.add_source(open_source(path, fmt), name or path.stem, _author(by))
+        except RecordError as err:
+            _fail(err)
+        typer.echo(
+            f"Added source #{src.id} '{src.name}': {src.record_count} records, "
+            f"{len(src.fields)} fields"
+        )
+
+
+@app.command()
+def sources(record: RecordOpt = DEFAULT_RECORD) -> None:
+    """List the sources in the project, with record counts and the total."""
+    with _open(record) as rec:
+        all_sources = rec.sources()
+        for s in all_sources:
+            typer.echo(
+                f"#{s.id} {s.name} ({s.kind}): {s.record_count} records, "
+                f"{len(s.fields)} fields — added {s.added_at} by {s.added_by}"
+            )
+            typer.echo(f"    fields: {', '.join(s.fields)}")
+        total = sum(s.record_count for s in all_sources)
+        typer.echo(f"{len(all_sources)} sources, {total} records in total")
 
 
 @app.command()

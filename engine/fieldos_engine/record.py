@@ -20,7 +20,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Older records this version can open; the missing tables are added on open.
+_UPGRADABLE = {1}
 
 # What an entry can be. Nothing here assumes the customer system is a table,
 # an API or a process. Kept in Python rather than in the schema so the phase 3
@@ -67,6 +69,56 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS entries_subject ON entries(subject);
 CREATE INDEX IF NOT EXISTS entries_refers_to ON entries(refers_to);
 
+-- A source is one snapshot of something we read: a file today, an API or a
+-- database later. Adding the same snapshot twice is refused; a changed file
+-- under the same name is a new snapshot.
+CREATE TABLE IF NOT EXISTS sources (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    location     TEXT NOT NULL,
+    fingerprint  TEXT NOT NULL,
+    fields       TEXT NOT NULL,
+    record_count INTEGER NOT NULL,
+    added_at     TEXT NOT NULL,
+    added_by     TEXT NOT NULL,
+    UNIQUE (name, fingerprint)
+);
+
+-- The inventory: one row per input record, so every record can later be
+-- accounted for. Only the key and a hash of the values are kept; the values
+-- stay in the customer's file, so this record can be shared without them.
+CREATE TABLE IF NOT EXISTS source_records (
+    source_id   INTEGER NOT NULL REFERENCES sources(id),
+    key         TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY (source_id, key)
+);
+
+CREATE TRIGGER IF NOT EXISTS sources_no_change
+BEFORE UPDATE ON sources
+BEGIN
+    SELECT RAISE(ABORT, 'sources are append-only: add a new snapshot instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sources_no_delete
+BEFORE DELETE ON sources
+BEGIN
+    SELECT RAISE(ABORT, 'sources are append-only: add a new snapshot instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS source_records_no_change
+BEFORE UPDATE ON source_records
+BEGIN
+    SELECT RAISE(ABORT, 'the record inventory is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS source_records_no_delete
+BEFORE DELETE ON source_records
+BEGIN
+    SELECT RAISE(ABORT, 'the record inventory is append-only');
+END;
+
 CREATE TRIGGER IF NOT EXISTS entries_no_update
 BEFORE UPDATE ON entries
 BEGIN
@@ -103,6 +155,19 @@ class Project:
     goal: str
     created_at: str
     created_by: str
+
+
+@dataclass(frozen=True)
+class Source:
+    id: int
+    name: str
+    kind: str
+    location: str
+    fingerprint: str
+    fields: list[str]
+    record_count: int
+    added_at: str
+    added_by: str
 
 
 @dataclass(frozen=True)
@@ -171,9 +236,22 @@ class Record:
         if not path.exists():
             raise RecordError(f"no record at {path}; create one with `fieldos init`")
         conn = cls._connect(path)
-        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        if row is None or int(row["value"]) != SCHEMA_VERSION:
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        except sqlite3.DatabaseError:
+            row = None
+        version = int(row["value"]) if row else None
+        if version != SCHEMA_VERSION and version not in _UPGRADABLE:
+            conn.close()
             raise RecordError(f"{path} is not a fieldOS record this version can read")
+        if version != SCHEMA_VERSION:
+            # Every change so far only adds tables, so upgrading is re-running the schema.
+            with conn:
+                conn.executescript(_SCHEMA)
+                conn.execute(
+                    "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                    (str(SCHEMA_VERSION),),
+                )
         return cls(conn, path)
 
     @staticmethod
@@ -291,3 +369,69 @@ class Record:
                 ),
             )
         return self.get(cur.lastrowid)
+
+    # -- sources -------------------------------------------------------------
+
+    def add_source(self, adapter: Any, name: str, author: str) -> Source:
+        """Read a source through its adapter and record it with its full inventory.
+
+        Also logs an observation, so the decision log shows when each source
+        arrived and what it held.
+        """
+        if not name.strip():
+            raise RecordError("a source needs a name")
+        fingerprint = adapter.fingerprint()
+        if self._conn.execute(
+            "SELECT 1 FROM sources WHERE name = ? AND fingerprint = ?", (name, fingerprint)
+        ).fetchone():
+            raise RecordError(f"this exact snapshot of {name!r} has already been added")
+        fields = [f.name for f in adapter.fields()]
+        records = [(r.key, r.fingerprint()) for r in adapter.records()]
+        if len({k for k, _ in records}) != len(records):
+            raise RecordError(f"{name}: the adapter gave two records the same key")
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO sources (name, kind, location, fingerprint, fields, record_count,"
+                " added_at, added_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    adapter.kind,
+                    adapter.location,
+                    fingerprint,
+                    json.dumps(fields),
+                    len(records),
+                    _now(),
+                    author,
+                ),
+            )
+            source_id = cur.lastrowid
+            self._conn.executemany(
+                "INSERT INTO source_records (source_id, key, fingerprint) VALUES (?, ?, ?)",
+                [(source_id, k, fp) for k, fp in records],
+            )
+        self.add(
+            "observation",
+            name,
+            f"Added source: {len(records)} records, {len(fields)} fields ({adapter.kind})",
+            author,
+            evidence=[adapter.location, f"sha256 {fingerprint}"],
+        )
+        return self.source(source_id)
+
+    def source(self, source_id: int) -> Source:
+        row = self._conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+        if row is None:
+            raise RecordError(f"no source #{source_id}")
+        return Source(**{**dict(row), "fields": json.loads(row["fields"])})
+
+    def sources(self) -> list[Source]:
+        ids = [r["id"] for r in self._conn.execute("SELECT id FROM sources ORDER BY id")]
+        return [self.source(i) for i in ids]
+
+    def inventory(self, source_id: int) -> list[tuple[str, str]]:
+        """(key, fingerprint) for every record of one source, in source order."""
+        rows = self._conn.execute(
+            "SELECT key, fingerprint FROM source_records WHERE source_id = ? ORDER BY rowid",
+            (source_id,),
+        )
+        return [(r["key"], r["fingerprint"]) for r in rows]
