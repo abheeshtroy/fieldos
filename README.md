@@ -4,79 +4,60 @@
 
 An early-stage project to make forward-deployed engineering work faster, from understanding unfamiliar customer environments to building and supporting integrations.
 
-> **Status: planning / scaffold.** No integrations, AI workflows, authentication, customer deployments, or production-grade security controls have been built yet. The first product workflow will be chosen from research on real FDE work rather than assuming an idealized customer scenario.
+> **Status: M1, phase 0.** The project record and append-only decision log exist. No source adapters, AI workflows, customer deployments, or production-grade security controls have been built yet.
 
 ## What are we building?
 
 **Initial hypothesis:** An engineer connects or supplies *authorized* customer system information, explores APIs and data structures, finds integration blockers, reviews potential mappings, and gets usable context for a first working integration. We want to measure engineering time saved **and** correctness, not just generate reports.
 
-**Long-term vision:** A workbench spanning customer discovery, technical implementation, validation, deployment, and post-launch support. We expect web and CLI first; IDE and desktop later if they are useful.
+**Long-term vision:** A workbench spanning customer discovery, technical implementation, validation, deployment, and post-launch support. CLI first; a web view when the decision queue is built.
 
 The project is **not** another task tracker or a replacement for Claude Code / Codex. User discovery may change the initial scope.
 
 ## Stack
 
-- **Web:** Next.js + TypeScript
-- **API:** Python + FastAPI
-- **Engine:** Standalone Python package (currently just a placeholder)
-- **CLI:** Typer (basic command included)
-- **Database (planned):** PostgreSQL, provisioned locally through Docker Compose
-- **Testing:** pytest; web linting with ESLint
+fieldOS runs inside the customer's environment: their data never leaves it.
 
-The API, engine, and CLI are kept in separate packages so the Python engine can later run both locally and through a service.
+- **Engine:** Python package (`engine/fieldos_engine`)
+- **Decision record:** SQLite, one file per project
+- **Reading and profiling source files:** DuckDB (added with the source adapters)
+- **CLI:** Typer
+- **No web layer or server yet.** It comes with the decision queue screen.
+- **Testing:** pytest, ruff
+
+The reasons for each choice are in Notion under 06 Engineering, "Tech stack — the decision and why".
 
 ## Quick start
 
-Requires Python 3.11+, Node.js 20.9+ and npm. Docker is optional until persistence is implemented.
-
-### API + engine + CLI
+Requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[dev]'
-uvicorn app.main:app --app-dir backend --reload --port 8000
-```
-
-Check http://127.0.0.1:8000/health or http://127.0.0.1:8000/docs.
-
-In another shell (with the same venv activated):
-
-```bash
-fieldos --help
-fieldos status
 pytest
 ```
 
-### Web
+Try the decision log:
 
 ```bash
-cd apps/web
-cp .env.local.example .env.local
-npm install
-npm run dev
+fieldos init acme-billing --goal "One row per facility"
+fieldos log hypothesis grain "Source B rows are buildings, not billing entities" -e "addresses repeat"
+fieldos log question source-a "Does status X mean closed?"
+fieldos confirm 1 "Checked five campus cases"
+fieldos status
 ```
 
-Open http://localhost:3000. The starter page calls the API health endpoint (make sure the API is running).
-
-### Optional local PostgreSQL
-
-```bash
-docker compose up -d db
-```
-
-PostgreSQL is provisioned but not yet used by the scaffold API. Never commit real credentials.
+Each project is one file, `fieldos.db` in the current folder (change it with `--record` or `FIELDOS_RECORD`). Entries are append-only: to change your mind, add a new entry that refers to the old one.
 
 ## Repo layout
 
 ```text
-apps/web/          Next.js web UI
-backend/app/       FastAPI application
-engine/fieldos_engine/ Future environment discovery and integration logic
+engine/fieldos_engine/ Engine: the project record and decision log, and what reads and writes it
 cli/fieldos_cli/       Python CLI
-tests/             Python tests
-docs/              Research, roadmap and decisions
-.github/workflows/ Basic Python CI
+tests/                 Python tests
+docs/                  Research, roadmap and decisions
+.github/workflows/     Python CI
 ```
 
 ## Starting work
@@ -90,7 +71,7 @@ docs/              Research, roadmap and decisions
 ## Collaboration
 
 - Work in short-lived branches (`feat/...`, `fix/...`, `docs/...`) and open PRs into `main`.
-- Include what changed, how it was tested, and relevant screenshots/recordings for UI work.
+- Include what changed and how it was tested.
 - No real customer data, secrets, or proprietary employer materials in issues, commits, or demos.
 - Track product decisions and milestones in Notion; use GitHub issues/PRs for implementation work.
 

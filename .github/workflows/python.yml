@@ -16,4 +16,4 @@ jobs:
       - name: Test
         run: pytest -q
       - name: Lint
-        run: ruff check backend engine cli tests
+        run: ruff check engine cli tests
