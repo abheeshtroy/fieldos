@@ -1,0 +1,293 @@
+"""The project record and its append-only decision log.
+
+A project is one customer system we are figuring out. Its record is a single
+SQLite file holding the project itself and a log of entries: what we observed,
+what we think is true and why, what a person confirmed or rejected, what is
+still open, and what scope we agreed. Every other component reads and writes
+this record.
+
+The log is append-only. Entries are never edited or deleted; a change of mind
+is a new entry that refers to the old one. The database enforces this, so it
+holds even if a caller forgets.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Self
+
+SCHEMA_VERSION = 1
+
+# What an entry can be. Nothing here assumes the customer system is a table,
+# an API or a process. Kept in Python rather than in the schema so the phase 3
+# gate can amend it without a migration.
+KINDS: dict[str, str] = {
+    "observation": "Something seen directly in the customer system or a source",
+    "hypothesis": "Something we think is true, with the evidence for it",
+    "confirmation": "A person confirms an earlier entry",
+    "rejection": "A person rejects an earlier entry",
+    "question": "Something only the customer can answer",
+    "answer": "The answer to an earlier question",
+    "scope": "A scope decision: what is in or out, and why",
+    "note": "Anything else worth keeping",
+}
+
+# Kinds that only make sense as a response to an earlier entry.
+NEEDS_TARGET = {"confirmation", "rejection", "answer"}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    name       TEXT NOT NULL,
+    goal       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entries (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    evidence   TEXT NOT NULL DEFAULT '[]',
+    refers_to  INTEGER REFERENCES entries(id),
+    author     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS entries_subject ON entries(subject);
+CREATE INDEX IF NOT EXISTS entries_refers_to ON entries(refers_to);
+
+CREATE TRIGGER IF NOT EXISTS entries_no_update
+BEFORE UPDATE ON entries
+BEGIN
+    SELECT RAISE(ABORT, 'the decision log is append-only: entries cannot be edited');
+END;
+
+CREATE TRIGGER IF NOT EXISTS entries_no_delete
+BEFORE DELETE ON entries
+BEGIN
+    SELECT RAISE(ABORT, 'the decision log is append-only: entries cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS project_no_update
+BEFORE UPDATE ON project
+BEGIN
+    SELECT RAISE(ABORT, 'the project record cannot be edited; log a scope entry instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS project_no_delete
+BEFORE DELETE ON project
+BEGIN
+    SELECT RAISE(ABORT, 'the project record cannot be deleted');
+END;
+"""
+
+
+class RecordError(Exception):
+    """Raised for anything the caller asked that the record cannot do."""
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str
+    goal: str
+    created_at: str
+    created_by: str
+
+
+@dataclass(frozen=True)
+class Entry:
+    id: int
+    kind: str
+    subject: str
+    body: str
+    evidence: list[Any]
+    refers_to: int | None
+    author: str
+    created_at: str
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _row_to_entry(row: sqlite3.Row) -> Entry:
+    return Entry(
+        id=row["id"],
+        kind=row["kind"],
+        subject=row["subject"],
+        body=row["body"],
+        evidence=json.loads(row["evidence"]),
+        refers_to=row["refers_to"],
+        author=row["author"],
+        created_at=row["created_at"],
+    )
+
+
+class Record:
+    """One project's record, backed by one SQLite file."""
+
+    def __init__(self, conn: sqlite3.Connection, path: Path) -> None:
+        self._conn = conn
+        self.path = path
+
+    # -- opening -----------------------------------------------------------
+
+    @classmethod
+    def create(cls, path: Path, name: str, goal: str, author: str) -> Record:
+        path = Path(path)
+        if path.exists():
+            raise RecordError(f"a record already exists at {path}")
+        if not name.strip() or not goal.strip():
+            raise RecordError("a project needs a name and a goal")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = cls._connect(path)
+        with conn:
+            conn.executescript(_SCHEMA)
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            conn.execute(
+                "INSERT INTO project (id, name, goal, created_at, created_by)"
+                " VALUES (1, ?, ?, ?, ?)",
+                (name.strip(), goal.strip(), _now(), author),
+            )
+        return cls(conn, path)
+
+    @classmethod
+    def open(cls, path: Path) -> Record:
+        path = Path(path)
+        if not path.exists():
+            raise RecordError(f"no record at {path}; create one with `fieldos init`")
+        conn = cls._connect(path)
+        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        if row is None or int(row["value"]) != SCHEMA_VERSION:
+            raise RecordError(f"{path} is not a fieldOS record this version can read")
+        return cls(conn, path)
+
+    @staticmethod
+    def _connect(path: Path) -> sqlite3.Connection:
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # -- reading -----------------------------------------------------------
+
+    def project(self) -> Project:
+        row = self._conn.execute(
+            "SELECT name, goal, created_at, created_by FROM project WHERE id = 1"
+        ).fetchone()
+        return Project(**dict(row))
+
+    def get(self, entry_id: int) -> Entry:
+        row = self._conn.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+        if row is None:
+            raise RecordError(f"no entry #{entry_id}")
+        return _row_to_entry(row)
+
+    def entries(self, kind: str | None = None, subject: str | None = None) -> list[Entry]:
+        sql = "SELECT * FROM entries WHERE 1 = 1"
+        params: list[Any] = []
+        if kind is not None:
+            sql += " AND kind = ?"
+            params.append(kind)
+        if subject is not None:
+            sql += " AND subject = ?"
+            params.append(subject)
+        sql += " ORDER BY id"
+        return [_row_to_entry(r) for r in self._conn.execute(sql, params)]
+
+    def responses(self, entry_id: int) -> list[Entry]:
+        """Entries that refer back to this one, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM entries WHERE refers_to = ? ORDER BY id", (entry_id,)
+        )
+        return [_row_to_entry(r) for r in rows]
+
+    def status_of(self, entry_id: int) -> str:
+        """Where an entry stands now, worked out from the responses to it.
+
+        A hypothesis is open until a person confirms or rejects it; the latest
+        verdict wins, so changing your mind is just another entry. A question
+        is open until it has an answer.
+        """
+        entry = self.get(entry_id)
+        responses = self.responses(entry_id)
+        if entry.kind == "question":
+            return "answered" if any(r.kind == "answer" for r in responses) else "open"
+        verdicts = [r for r in responses if r.kind in ("confirmation", "rejection")]
+        if not verdicts:
+            return "open" if entry.kind == "hypothesis" else "recorded"
+        return "confirmed" if verdicts[-1].kind == "confirmation" else "rejected"
+
+    def open_items(self) -> list[Entry]:
+        """Hypotheses awaiting a verdict and questions awaiting an answer."""
+        return [
+            e
+            for e in self.entries()
+            if e.kind in ("hypothesis", "question") and self.status_of(e.id) == "open"
+        ]
+
+    # -- writing -----------------------------------------------------------
+
+    def add(
+        self,
+        kind: str,
+        subject: str,
+        body: str,
+        author: str,
+        evidence: list[Any] | None = None,
+        refers_to: int | None = None,
+    ) -> Entry:
+        if kind not in KINDS:
+            raise RecordError(f"unknown kind {kind!r}; use one of: {', '.join(KINDS)}")
+        if not subject.strip() or not body.strip():
+            raise RecordError("an entry needs a subject and a body")
+        if not author.strip():
+            raise RecordError("every entry needs an author")
+        if kind in NEEDS_TARGET and refers_to is None:
+            raise RecordError(f"a {kind} must refer to the entry it responds to")
+        if refers_to is not None:
+            target = self.get(refers_to)
+            if kind == "answer" and target.kind != "question":
+                raise RecordError(f"#{refers_to} is a {target.kind}, not a question")
+            if kind in ("confirmation", "rejection") and target.kind in NEEDS_TARGET:
+                raise RecordError(
+                    f"#{refers_to} is itself a {target.kind}; respond to the original"
+                )
+        with self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO entries (kind, subject, body, evidence, refers_to, author, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    kind,
+                    subject.strip(),
+                    body.strip(),
+                    json.dumps(evidence or []),
+                    refers_to,
+                    author.strip(),
+                    _now(),
+                ),
+            )
+        return self.get(cur.lastrowid)
