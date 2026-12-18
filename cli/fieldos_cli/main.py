@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from fieldos_engine.profiler import profile_source
 from fieldos_engine.record import KINDS, Entry, Record, RecordError
 from fieldos_engine.sources import FORMATS, open_source
 
@@ -198,6 +199,56 @@ def sources(record: RecordOpt = DEFAULT_RECORD) -> None:
             typer.echo(f"    fields: {', '.join(s.fields)}")
         total = sum(s.record_count for s in all_sources)
         typer.echo(f"{len(all_sources)} sources, {total} records in total")
+
+
+def _print_profile(p: dict) -> None:
+    typer.echo(f"\n{p['source']}: {p['record_count']} records")
+    typer.echo(f"  {'field':<22}{'type':<10}{'empty':>6}{'distinct':>10}  common format / range")
+    for f in p["fields"]:
+        detail = f["formats"][0][0] if f["formats"] else ""
+        if f["min"] is not None:
+            detail = f"{f['min']} to {f['max']}"
+        typer.echo(
+            f"  {f['name'][:21]:<22}{f['main_type']:<10}{f['empty']:>6}{f['distinct']:>10}  {detail}"
+        )
+    keys = [" + ".join(k) for k in p["candidate_keys"]]
+    typer.echo(f"  unique in this snapshot: {', '.join(keys) or 'none'}")
+
+
+@app.command()
+def profile(
+    name: Annotated[
+        str | None, typer.Argument(help="The source to profile. Leave out to profile all.")
+    ] = None,
+    record: RecordOpt = DEFAULT_RECORD,
+    by: ByOpt = None,
+) -> None:
+    """Measure every field of a source and flag the traps for a person to check."""
+    with _open(record) as rec:
+        try:
+            targets = [rec.latest_source(name)] if name else []
+            if not name:
+                latest = {s.name: s for s in rec.sources()}
+                targets = list(latest.values())
+            if not targets:
+                raise RecordError("no sources yet; add one with `fieldos add-source`")
+            for src in targets:
+                adapter = open_source(Path(src.location), src.kind)
+                if adapter.fingerprint() != src.fingerprint:
+                    raise RecordError(
+                        f"{src.name} has changed since it was added; add it again as a new snapshot"
+                    )
+                result = profile_source(src.name, adapter).to_json()
+                logged = rec.add_profile(src.id, result, _author(by))
+                _print_profile(result)
+                if logged:
+                    typer.echo("  needs a look (confirm or reject by number):")
+                    for e in logged:
+                        typer.echo(f"    #{e.id} {e.subject}: {e.body}")
+                        for item in e.evidence:
+                            typer.echo(f"        {item}")
+        except RecordError as err:
+            _fail(err)
 
 
 @app.command()
