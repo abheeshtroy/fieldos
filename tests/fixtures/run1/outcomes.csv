@@ -1,0 +1,36 @@
+source,field,value,disposition,targets,reason
+cms,Facility ID,490020,used,F001,
+cms,Facility ID,490032,used,F002,
+cms,Facility ID,490059,used,F003,
+cms,Facility ID,490067,used,F004,
+cms,Facility ID,490069,used,F005,
+cms,Facility ID,490094,used,F006,
+cms,Facility ID,490104,excluded,,"Emergency Services = No. Also has no street address at all (P O BOX 4030), so it could not be a dispatch destination even if it took emergency patients"
+cms,Facility ID,49010F,used,F007,
+cms,Facility ID,490112,split,F008 F009,"one record, two campuses"
+cms,Facility ID,490118,split,F010 F011 F012,"one record, three campuses"
+cms,Facility ID,490136,used,F013,
+cms,Facility ID,494022,excluded,,Emergency Services = No; psychiatric hospital
+hifld,ID,9523860,merged,F001,
+hifld,ID,195023298,merged,F002,
+hifld,ID,11423298,excluded,,Probable duplicate of F002 under the health-system name rather than a separate hospital. Needs confirmation
+hifld,ID,9823226,merged,F003,low confidence
+hifld,ID,9723805,merged,F004,
+hifld,ID,183223116,merged,F005,
+hifld,ID,10823223,merged,F006,
+hifld,ID,16123225,merged,F007,
+hifld,ID,11023225,merged,F008,
+hifld,ID,8523235,merged,F009,
+hifld,ID,10123229,merged,F010,
+hifld,ID,10323294,merged,F011,
+hifld,ID,11123220,merged,F012,
+hifld,ID,8423114,merged,F013,
+hifld,ID,125,unresolved,,"Labelled GENERAL ACUTE CARE but only 16 beds, which fits an outpatient or freestanding emergency site, not a hospital. Not in CMS. Could not confirm from public sources whether ambulances take patients here. Its id is a bare 125 while every other HIFLD id is 8-9 digits"
+hifld,ID,10923220,unresolved,,"Pediatric, 36 beds, not in CMS because it sits under VCU's certification. Whether this address takes emergency patients is exactly the kind of thing only the customer knows, and it matters for pediatric calls"
+hifld,ID,8823116,excluded,,"Outpatient surgery centre. Its 225 beds is implausible and is the same number as Bon Secours Memorial Regional 3 km away, so the bed count looks copied in error. Every field is individually well formed"
+hifld,ID,10223230,excluded,,"Long-term care, no emergency department. Alt name Kindred Hospital Richmond, so it had been renamed before 2020"
+hifld,ID,8623114,excluded,,"Rehabilitation, no emergency department. Address is Suite 400 of another building"
+hifld,ID,145323116,excluded,,"Rehabilitation, no emergency department"
+hifld,ID,9423805,excluded,,"Rehabilitation, no emergency department"
+hifld,ID,10023226,excluded,,"Rehabilitation, no emergency department"
+hifld,ID,19323805,excluded,,Psychiatric; CMS says Emergency Services = No
