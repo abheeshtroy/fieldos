@@ -20,9 +20,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # Older records this version can open; the missing tables are added on open.
-_UPGRADABLE = {1, 2}
+_UPGRADABLE = {1, 2, 3}
 
 # What an entry can be. Nothing here assumes the customer system is a table,
 # an API or a process. Kept in Python rather than in the schema so the phase 3
@@ -104,6 +104,34 @@ CREATE TABLE IF NOT EXISTS profiles (
     created_at  TEXT NOT NULL,
     created_by  TEXT NOT NULL
 );
+
+-- The reconciliation ledger: what happened to each input record. A record
+-- can be given a new outcome later; the latest one counts and the history stays.
+CREATE TABLE IF NOT EXISTS dispositions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id   INTEGER NOT NULL,
+    key         TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    targets     TEXT NOT NULL DEFAULT '[]',
+    reason      TEXT NOT NULL DEFAULT '',
+    author      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    FOREIGN KEY (source_id, key) REFERENCES source_records(source_id, key)
+);
+
+CREATE INDEX IF NOT EXISTS dispositions_record ON dispositions(source_id, key);
+
+CREATE TRIGGER IF NOT EXISTS dispositions_no_change
+BEFORE UPDATE ON dispositions
+BEGIN
+    SELECT RAISE(ABORT, 'the ledger is append-only: record a new outcome instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS dispositions_no_delete
+BEFORE DELETE ON dispositions
+BEGIN
+    SELECT RAISE(ABORT, 'the ledger is append-only: record a new outcome instead');
+END;
 
 CREATE TRIGGER IF NOT EXISTS profiles_no_change
 BEFORE UPDATE ON profiles
@@ -507,3 +535,41 @@ class Record:
             (source_id,),
         ).fetchone()
         return json.loads(row["profile"]) if row else None
+
+    def current_sources(self) -> list[Source]:
+        """The latest snapshot of each source name; older snapshots are superseded."""
+        latest: dict[str, Source] = {}
+        for src in self.sources():
+            latest[src.name] = src
+        return list(latest.values())
+
+    # -- ledger --------------------------------------------------------------
+
+    def add_dispositions(
+        self, items: list[tuple[int, str, str, list[str], str]], author: str
+    ) -> None:
+        """Record outcomes as (source_id, key, disposition, targets, reason), all or none.
+
+        Rules are checked by the ledger module; this only stores.
+        """
+        now = _now()
+        try:
+            with self._conn:
+                self._conn.executemany(
+                    "INSERT INTO dispositions"
+                    " (source_id, key, disposition, targets, reason, author, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(s, k, d, json.dumps(t), r, author, now) for s, k, d, t, r in items],
+                )
+        except sqlite3.IntegrityError as err:
+            raise RecordError(f"could not record outcome: {err}") from err
+
+    def latest_dispositions(self, source_id: int) -> dict[str, dict[str, Any]]:
+        """The current outcome of each record of a source that has one, by key."""
+        rows = self._conn.execute(
+            "SELECT * FROM dispositions WHERE source_id = ? ORDER BY id", (source_id,)
+        )
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            out[r["key"]] = {**dict(r), "targets": json.loads(r["targets"])}
+        return out

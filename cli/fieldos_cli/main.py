@@ -13,6 +13,13 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from fieldos_engine.ledger import (
+    DISPOSITIONS,
+    build_ledger,
+    import_outcomes,
+    outcome_rows,
+    record_outcomes,
+)
 from fieldos_engine.profiler import profile_source
 from fieldos_engine.record import KINDS, Entry, Record, RecordError
 from fieldos_engine.sources import FORMATS, open_source
@@ -249,6 +256,90 @@ def profile(
                             typer.echo(f"        {item}")
         except RecordError as err:
             _fail(err)
+
+
+@app.command()
+def dispose(
+    source: Annotated[str, typer.Argument(help="The source the records come from.")],
+    records: Annotated[list[str], typer.Argument(help="Row numbers, or values of --field.")],
+    outcome: Annotated[str, typer.Option("--as", help=f"One of: {', '.join(DISPOSITIONS)}.")],
+    to: Annotated[
+        list[str] | None,
+        typer.Option("--to", help="Output record(s) it went to. Repeat for split."),
+    ] = None,
+    reason: Annotated[
+        str, typer.Option("--reason", help="Why. Required for excluded and unresolved.")
+    ] = "",
+    by_field: Annotated[
+        str | None,
+        typer.Option("--field", help="Pick records by this field (e.g. an ID) instead of row."),
+    ] = None,
+    record: RecordOpt = DEFAULT_RECORD,
+    by: ByOpt = None,
+) -> None:
+    """Record what happened to one or more input records."""
+    with _open(record) as rec:
+        try:
+            n = record_outcomes(
+                rec, source, records, outcome, to or [], reason, _author(by), by_field
+            )
+        except RecordError as err:
+            _fail(err)
+        typer.echo(f"Recorded '{outcome}' for {n} record{'' if n == 1 else 's'} of {source}")
+
+
+@app.command("import-outcomes")
+def import_outcomes_cmd(
+    path: Annotated[
+        Path,
+        typer.Argument(help="CSV with source, key or field+value, disposition, targets, reason."),
+    ],
+    record: RecordOpt = DEFAULT_RECORD,
+    by: ByOpt = None,
+) -> None:
+    """Load many outcomes from a file at once. Nothing is recorded if any line is wrong."""
+    with _open(record) as rec:
+        try:
+            n = import_outcomes(rec, path, _author(by))
+        except RecordError as err:
+            _fail(err)
+        typer.echo(f"Recorded {n} outcomes")
+
+
+@app.command()
+def ledger(
+    rows: Annotated[
+        bool, typer.Option("--rows", help="List every record with its outcome.")
+    ] = False,
+    check: Annotated[
+        bool, typer.Option("--check", help="Exit with an error if export would be blocked.")
+    ] = False,
+    record: RecordOpt = DEFAULT_RECORD,
+) -> None:
+    """Where every input record went, and whether export is allowed yet."""
+    with _open(record) as rec:
+        led = build_ledger(rec)
+        for s in led.sources:
+            parts = [f"{n} {d}" for d, n in s.counts.items()]
+            if s.unaccounted:
+                parts.append(f"{len(s.unaccounted)} NO OUTCOME")
+            typer.echo(f"{s.source}: {s.total} in = {' + '.join(parts) or 'nothing yet'}")
+        typer.echo(f"total: {led.total} records, {led.total - led.unaccounted} accounted for")
+        if rows:
+            for r in outcome_rows(rec):
+                typer.echo(
+                    f"  {r['source']} row {r['key']}: {r['disposition'] or 'NO OUTCOME'}"
+                    f" {r['targets']} {r['reason']}".rstrip()
+                )
+        blockers = led.export_blockers()
+        if blockers:
+            typer.echo("export: BLOCKED")
+            for b in blockers:
+                typer.echo(f"  - {b}")
+            if check:
+                raise typer.Exit(1)
+        else:
+            typer.echo("export: ready, every record is accounted for")
 
 
 @app.command()

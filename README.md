@@ -4,7 +4,7 @@
 
 An early-stage project to make forward-deployed engineering work faster, from understanding unfamiliar customer environments to building and supporting integrations.
 
-> **Status: M1, phase 0.** The project record, the append-only decision log, CSV/TSV/JSON/JSONL source readers, and the profiler exist. No matching, AI workflows, customer deployments, or production-grade security controls have been built yet.
+> **Status: M1, phase 0.** The project record, the append-only decision log, CSV/TSV/JSON/JSONL source readers, the profiler, and the reconciliation ledger exist. No matching, AI workflows, customer deployments, or production-grade security controls have been built yet.
 
 ## What are we building?
 
@@ -45,6 +45,9 @@ fieldos init acme-billing --goal "One row per facility"
 fieldos add-source tests/fixtures/run1/file1_cms_richmond_area.csv --name cms
 fieldos sources
 fieldos profile        # measures every field, flags traps as hypotheses to confirm or reject
+fieldos dispose cms 490104 --field "Facility ID" --as excluded --reason "No emergency department"
+fieldos import-outcomes tests/fixtures/run1/outcomes.csv
+fieldos ledger         # where every record went; export stays blocked until none are left over
 fieldos log hypothesis grain "Source B rows are buildings, not billing entities" -e "addresses repeat"
 fieldos log question source-a "Does status X mean closed?"
 fieldos confirm 1 "Checked five campus cases"
