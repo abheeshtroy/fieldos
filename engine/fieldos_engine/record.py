@@ -20,9 +20,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # Older records this version can open; the missing tables are added on open.
-_UPGRADABLE = {1}
+_UPGRADABLE = {1, 2}
 
 # What an entry can be. Nothing here assumes the customer system is a table,
 # an API or a process. Kept in Python rather than in the schema so the phase 3
@@ -94,6 +94,28 @@ CREATE TABLE IF NOT EXISTS source_records (
     fingerprint TEXT NOT NULL,
     PRIMARY KEY (source_id, key)
 );
+
+-- What the profiler measured about one source snapshot. Profiling again adds
+-- a new row; the latest one is current.
+CREATE TABLE IF NOT EXISTS profiles (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id   INTEGER NOT NULL REFERENCES sources(id),
+    profile     TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    created_by  TEXT NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS profiles_no_change
+BEFORE UPDATE ON profiles
+BEGIN
+    SELECT RAISE(ABORT, 'profiles are append-only: profile again instead');
+END;
+
+CREATE TRIGGER IF NOT EXISTS profiles_no_delete
+BEFORE DELETE ON profiles
+BEGIN
+    SELECT RAISE(ABORT, 'profiles are append-only: profile again instead');
+END;
 
 CREATE TRIGGER IF NOT EXISTS sources_no_change
 BEFORE UPDATE ON sources
@@ -435,3 +457,53 @@ class Record:
             (source_id,),
         )
         return [(r["key"], r["fingerprint"]) for r in rows]
+
+    def latest_source(self, name: str) -> Source:
+        """The most recent snapshot of the source with this name."""
+        row = self._conn.execute(
+            "SELECT id FROM sources WHERE name = ? ORDER BY id DESC LIMIT 1", (name,)
+        ).fetchone()
+        if row is None:
+            raise RecordError(f"no source named {name!r}; add it with `fieldos add-source`")
+        return self.source(row["id"])
+
+    # -- profiles ------------------------------------------------------------
+
+    def add_profile(self, source_id: int, profile: dict[str, Any], author: str) -> list[Entry]:
+        """Store a profile, and log each finding as a hypothesis for a person to judge.
+
+        A finding already in the log for this source is not logged again, so
+        profiling twice doesn't ask the same question twice. Returns the
+        hypotheses that were newly logged.
+        """
+        src = self.source(source_id)
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO profiles (source_id, profile, created_at, created_by)"
+                " VALUES (?, ?, ?, ?)",
+                (source_id, json.dumps(profile), _now(), author),
+            )
+        keys = [" + ".join(k) for k in profile["candidate_keys"]]
+        self.add(
+            "observation",
+            src.name,
+            f"Profiled {profile['record_count']} records and {len(profile['fields'])} fields."
+            f" Unique in this snapshot: {', '.join(keys) or 'no single field or pair'}",
+            author,
+        )
+        existing = {(e.subject, e.body) for e in self.entries(kind="hypothesis")}
+        logged = []
+        for f in profile["findings"]:
+            if (f["subject"], f["statement"]) in existing:
+                continue
+            logged.append(
+                self.add("hypothesis", f["subject"], f["statement"], author, evidence=f["evidence"])
+            )
+        return logged
+
+    def latest_profile(self, source_id: int) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT profile FROM profiles WHERE source_id = ? ORDER BY id DESC LIMIT 1",
+            (source_id,),
+        ).fetchone()
+        return json.loads(row["profile"]) if row else None
